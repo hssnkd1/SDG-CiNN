@@ -1,9 +1,16 @@
+from argparse import ArgumentParser
 import numpy as np,pandas as pd,time
 from pathlib import Path
 from basis import basis,problem
 out=Path(__file__).parent
 
-def run():
+def run(output_dir=None, *, capture=False):
+ """Replay the benchmark and optionally save predictions and selected geometry."""
+ destination=Path(output_dir) if output_dir is not None else out
+ destination.mkdir(parents=True,exist_ok=True)
+ initial_rows=[]
+ if capture:
+  (destination/'solutions').mkdir(exist_ok=True)
  rows=[]; hist=[]
  for name in ['multiscale','2d','ill_conditioned']:
   d=2 if name=='2d' else 1; budget=100 if d==2 else 55
@@ -26,6 +33,7 @@ def run():
     start=time.perf_counter(); ids=[]; swaps=0; lam=.02; beta=2 if 'spectral' in method else 0
     for j in range(len(ir)):
      if feasible(ids+[j]): ids.append(j)
+    screened=ids.copy()
     for step in range(budget+6):
      if method.startswith('adaptive'):
       bestlam=lam; bestval=float('inf')
@@ -68,5 +76,30 @@ def run():
      ids=best; swaps+=1
     U,s,W,w,res,val,obj=fit(ids); T,AT=basis(t,c[ids],R[ids],e,adv); pred=(T/scale[ids])@w; rr=(AT/scale[ids])@w-bt
     rows.append([name,seed,method,len(ids),np.linalg.norm(pred-ut)/np.linalg.norm(ut),np.linalg.norm(rr)/np.linalg.norm(bt),s[0]/s[-1],val,swaps,time.perf_counter()-start,lam,beta]); print(rows[-1],flush=True)
- df=pd.DataFrame(rows,columns=['problem','seed','method','neurons','relative_l2','test_residual','raw_condition','validation_residual','swaps','seconds','lambda','beta']); df.to_csv(out/'results.csv',index=False); df.groupby(['problem','method']).mean(numeric_only=True).to_csv(out/'summary.csv'); pd.DataFrame(hist,columns=['problem','seed','method','step','neurons','validation_residual','raw_condition','objective','swaps','lambda','beta']).to_csv(out/'history.csv',index=False)
-if __name__=='__main__':run()
+    if capture:
+     np.savez_compressed(
+      destination/'solutions'/f'{name}_{seed}_{method}.npz',
+      points=t, exact=ut, approximation=pred, forcing=bt, residual=rr,
+      feature_ids=ids, centers=c[ids], radii=R[ids], column_scales=scale[ids],
+      coefficients=w/scale[ids], singular_values=s, initial_ids=screened,
+      regularization=lam, spectral_weight=beta,
+     )
+   if capture:
+    proposed=A[:, :len(ir)]
+    accepted=A[:, screened]
+    initial_rows.append([
+     name,seed,len(ir),len(screened),
+     np.linalg.cond(proposed),np.linalg.cond(accepted),
+    ])
+ df=pd.DataFrame(rows,columns=['problem','seed','method','neurons','relative_l2','test_residual','raw_condition','validation_residual','swaps','seconds','lambda','beta']); df.to_csv(destination/'results.csv',index=False); df.groupby(['problem','method']).mean(numeric_only=True).to_csv(destination/'summary.csv'); pd.DataFrame(hist,columns=['problem','seed','method','step','neurons','validation_residual','raw_condition','objective','swaps','lambda','beta']).to_csv(destination/'history.csv',index=False)
+ if capture:
+  columns=['problem','seed','proposed','retained','condition_before','condition_after']
+  pd.DataFrame(initial_rows,columns=columns).to_csv(destination/'initial_screening.csv',index=False)
+if __name__=='__main__':
+    parser = ArgumentParser(description="Run the radial-feature Poisson benchmark.")
+    parser.add_argument("--output-dir", type=Path, default=out,
+                        help="Directory for generated CSVs and optional solution files.")
+    parser.add_argument("--capture", action="store_true",
+                        help="Save pointwise solutions, geometry and initialization diagnostics.")
+    args = parser.parse_args()
+    run(args.output_dir, capture=args.capture)
